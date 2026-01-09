@@ -29,6 +29,10 @@ from pytorch3d.renderer import (
     FoVPerspectiveCameras
 )
 
+utils_device = 'cpu'
+midas = torch.hub.load("intel-isl/MiDaS", "DPT_Large").to(utils_device).eval()  # highest accuracy :contentReference[oaicite:3]{index=3}
+transform = torch.hub.load("intel-isl/MiDaS", "transforms").dpt_transform
+
 def plot_losses(losses):
     fig = plt.figure(figsize=(13, 5))
     ax = fig.gca()
@@ -148,3 +152,84 @@ def get_textured_renderer(device, default_camera, lights):
             lights=lights)
     )
     return renderer_textured
+
+
+def mesh_depth(mesh, rasterizer):
+    fragments = rasterizer(mesh)
+    depth = fragments.zbuf[0, ..., 0]  # (H, W)
+    depth[depth == float("inf")] = 0.0
+    depth_np = depth.cpu().numpy()
+    valid = depth_np > 0
+    depth_norm = np.zeros_like(depth_np)
+    depth_norm[valid] = (depth_np[valid] - depth_np[valid].min()) / (
+        depth_np[valid].max() - depth_np[valid].min()
+    )
+    return depth, depth_norm
+
+def depth_to_mesh(depth, cameras):
+    """
+    depth: (H, W) tensor (camera-space depth)
+    cameras: PyTorch3D camera
+    returns: PyTorch3D Meshes object
+    """
+    device = depth.device
+    H, W = depth.shape
+
+    # Create NDC grid
+    ys, xs = torch.meshgrid(
+        torch.linspace(1, -1, H, device=device),
+        torch.linspace(-1, 1, W, device=device),
+        indexing="ij"
+    )
+
+    # Flatten
+    xs = xs.reshape(-1)
+    ys = ys.reshape(-1)
+    zs = depth.reshape(-1)
+
+    valid = zs > 0
+    xs, ys, zs = xs[valid], ys[valid], zs[valid]
+
+    # Pack (x, y, depth)
+    xy_depth = torch.stack([xs, ys, zs], dim=1)
+
+    # Unproject to world space
+    verts = cameras.unproject_points(
+        xy_depth,
+        world_coordinates=True
+    )
+
+    # verts: (N, 3)
+    verts_rgb = torch.ones_like(verts)[None]  # (1, N, 3)
+    textures = TexturesVertex(verts_features=verts_rgb)
+
+
+    # --- Build faces from pixel grid ---
+    faces = []
+    index_map = -torch.ones((H * W,), device=device, dtype=torch.long)
+    index_map[valid] = torch.arange(valid.sum(), device=device)
+
+    index_map = index_map.view(H, W)
+
+    for i in range(H - 1):
+        for j in range(W - 1):
+            v00 = index_map[i, j]
+            v01 = index_map[i, j + 1]
+            v10 = index_map[i + 1, j]
+            v11 = index_map[i + 1, j + 1]
+
+            if (v00 >= 0 and v01 >= 0 and v10 >= 0 and v11 >= 0):
+                faces.append([v00, v10, v01])
+                faces.append([v10, v11, v01])
+
+    faces = torch.tensor(faces, device=device, dtype=torch.long)
+
+
+    mesh = Meshes(
+        verts=[verts],
+        faces=[faces],
+        textures=textures
+    )
+
+
+    return mesh
