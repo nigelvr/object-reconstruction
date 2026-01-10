@@ -19,7 +19,8 @@ from utils import (
     load_and_normalize_mesh,
     init_scene,
     get_silhouette_renderer,
-    get_textured_renderer
+    get_textured_renderer,
+    initial_mesh,
 )
 
 torch.autograd.set_detect_anomaly(True)
@@ -47,7 +48,9 @@ for k in range(len(cameras)):
 target_rgbs = torch.cat(rgb_l, dim=0)[...,:3]
 target_sils = torch.cat(sil_l, dim=0)[...,3]
 
-src_mesh = ico_sphere(4, device) # initial mesh to deform into the target shape
+# src_mesh = ico_sphere(4, device) # initial mesh to deform into the target shape
+sample_rgb = (rgb_l[0][0, ..., :3].cpu().numpy()*255).astype(np.uint8)
+src_mesh = initial_mesh(sample_rgb, default_camera, 'cpu')
 
 verts_shape = src_mesh.verts_packed().shape
 deform_verts = torch.full(verts_shape, 0.0, device=device, requires_grad=True)

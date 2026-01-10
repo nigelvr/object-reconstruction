@@ -75,6 +75,8 @@ def mesh_loss(mesh, cameras, renderer, lights, target_sils, target_rgbs, camera_
     weight_normal = 0.01
     weight_laplacian = 1.0
 
+    
+
     loss_edge = mesh_edge_loss(mesh)
     loss_normal = mesh_normal_consistency(mesh)
     loss_laplacian = mesh_laplacian_smoothing(mesh, method="uniform")
@@ -178,7 +180,7 @@ def depth_to_mesh(depth, cameras):
     # Create NDC grid
     ys, xs = torch.meshgrid(
         torch.linspace(1, -1, H, device=device),
-        torch.linspace(-1, 1, W, device=device),
+        torch.linspace(1, -1, W, device=device),
         indexing="ij"
     )
 
@@ -233,3 +235,33 @@ def depth_to_mesh(depth, cameras):
 
 
     return mesh
+
+def initial_mesh(rgb_np, cameras, device='cpu'):
+    midas = torch.hub.load("intel-isl/MiDaS", "DPT_Large").to(device).eval()
+    midas_transforms = torch.hub.load("intel-isl/MiDaS", "transforms").dpt_transform
+
+    input_batch = midas_transforms(rgb_np).to(device)
+
+    with torch.no_grad():
+        depth_pred = midas(input_batch)
+        depth_pred = torch.nn.functional.interpolate(
+            depth_pred.unsqueeze(1),
+            size=rgb_np.shape[:2],
+            mode="bicubic",
+            align_corners=False,
+        ).squeeze()
+
+    print('computed depth map')
+
+    # Normalize depth
+    depth = depth_pred.clone()
+    depth = depth - depth.min()
+    depth = depth / depth.max()
+
+    # Depth threshold
+    depth_max = 0.6
+    depth_filtered = depth.clone()
+    depth_filtered[depth < depth_max] = 0.0
+
+    # Reconstruct mesh
+    return depth_to_mesh(depth_filtered, cameras)
